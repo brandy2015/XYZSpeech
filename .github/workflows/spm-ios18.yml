@@ -12,5 +12,26 @@ jobs:
           xcodebuild -version
           swift --version
           swift package dump-package > /dev/null
-      - name: Swift 6 iOS 18 simulator build
-        run: xcodebuild -scheme XYZSpeech -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/XYZSpeech-spm" IPHONEOS_DEPLOYMENT_TARGET=18.0 CODE_SIGNING_ALLOWED=NO build
+      - name: Build a Swift 6 consumer for iOS 18
+        run: |
+          mkdir -p "$RUNNER_TEMP/consumer/Sources/Validation"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          root = Path(os.environ["RUNNER_TEMP"], "consumer")
+          path = json.dumps(os.environ["GITHUB_WORKSPACE"])
+          manifest = """// swift-tools-version: 6.2
+          import PackageDescription
+          let package = Package(
+            name: "Validation", platforms: [.iOS(.v18)],
+            products: [.library(name: "Validation", targets: ["Validation"])],
+            dependencies: [.package(name: "XYZSpeech", path: ROOT)],
+            targets: [.target(name: "Validation", dependencies: [.product(name: "XYZSpeech", package: "XYZSpeech")])],
+            swiftLanguageModes: [.v6]
+          )
+          """
+          (root / "Package.swift").write_text(manifest.replace("ROOT", path))
+          (root / "Sources/Validation/Validation.swift").write_text("import XYZSpeech\n")
+          PY
+          cd "$RUNNER_TEMP/consumer"
+          xcodebuild -scheme Validation -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/XYZSpeech-spm" IPHONEOS_DEPLOYMENT_TARGET=18.0 CODE_SIGNING_ALLOWED=NO build
