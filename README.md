@@ -33,3 +33,7 @@ Add XYZSpeech folder into your project.
 
 ## Example usage
 Import XYZSpeech
+
+## Swift Package Manager / SPM
+
+iOS/iPadOS 18+ · Swift 6 · Swift tools 6.2. Xcode「Add Package Dependencies」输入 `https://github.com/brandy2015/XYZSpeech.git`，选 `spm-ios18` 分支，添加 `XYZSpeech`，代码中使用 `import XYZSpeech`。不要同时链接 CocoaPods 的同名模块。详细说明见 [SPM_SUPPORT.md](SPM_SUPPORT.md)。

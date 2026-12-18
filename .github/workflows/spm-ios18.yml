@@ -1,0 +1,16 @@
+name: SPM iOS 18 migration validation
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Report runner toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+          swift package dump-package > /dev/null
+      - name: Swift 6 iOS 18 simulator build
+        run: xcodebuild -scheme XYZSpeech -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/XYZSpeech-spm" IPHONEOS_DEPLOYMENT_TARGET=18.0 CODE_SIGNING_ALLOWED=NO build

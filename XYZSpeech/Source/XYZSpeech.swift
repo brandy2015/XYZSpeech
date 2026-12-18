@@ -25,6 +25,32 @@ public class XYZSpeech: NSObject,SFSpeechRecognizerDelegate {
     var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     var recognitionTask: SFSpeechRecognitionTask?
     let audioEngine = AVAudioEngine()
+    private var tapInstalled = false
+    private var recordingID: UUID?
+    private var requestingMicrophone = false
+
+    // Construct the audio callback outside MainActor. It only forwards PCM
+    // to the request owned by this tap, never reads the UI or mutable session state.
+    private nonisolated static func forwardAudio(
+        to request: SFSpeechAudioBufferRecognitionRequest
+    ) -> AVAudioNodeTapBlock {
+        return { buffer, _ in request.append(buffer) }
+    }
+
+    private func stopRecording() {
+        recordingID = nil
+        audioEngine.stop()
+        if tapInstalled {
+            let node = audioEngine.inputNode
+            node.removeTap(onBus: 0)
+            node.reset()
+            tapInstalled = false
+        }
+        recognitionRequest?.endAudio()
+        recognitionTask?.cancel()
+        recognitionTask = nil
+        recognitionRequest = nil
+    }
     var SpeechBTN:UIButton?
     var commentTextField:UITextField?
     var 费用Field:UITextField?
@@ -63,32 +89,9 @@ public class XYZSpeech: NSObject,SFSpeechRecognizerDelegate {
         speechRecognizer.delegate = self
         
         
-        SFSpeechRecognizer.requestAuthorization { (authStatus) in
-            
-            var isButtonEnabled = false
-            
-            switch authStatus {
-            case .authorized:
-                isButtonEnabled = true
-                
-            case .denied:
-                isButtonEnabled = false
-                print("User denied access to speech recognition")
-                
-            case .restricted:
-                isButtonEnabled = false
-                print("Speech recognition restricted on this device")
-                
-            case .notDetermined:
-                isButtonEnabled = false
-                print("Speech recognition not yet authorized")
-            @unknown default:
-                print()
-            }
-            
-            OperationQueue.main.addOperation() {
-                self.SpeechBTN?.isEnabled = isButtonEnabled
-            }
+        SFSpeechRecognizer.requestAuthorization { @Sendable [weak self] status in
+            let enabled = status == .authorized
+            Task { @MainActor [weak self] in self?.SpeechBTN?.isEnabled = enabled }
         }
     }
     
@@ -104,16 +107,9 @@ public class XYZSpeech: NSObject,SFSpeechRecognizerDelegate {
 //                self.commentTextField?.placeholder = "点按话筒语音输入"
 //            })
             
-            let inputNode = audioEngine.inputNode
-            inputNode.removeTap(onBus: 0)
-            inputNode.reset()
-            audioEngine.stop()
-            recognitionRequest?.endAudio()
-            recognitionTask?.cancel()
-            recognitionTask = nil
-            recognitionRequest = nil
-            
-            SpeechBTN.isEnabled = false
+            stopRecording()
+
+            SpeechBTN.isEnabled = true
 //            SpeechBTN.setTitle("Start Recording", for: .normal)
             SpeechBTN.setImage(#imageLiteral(resourceName: "语音"), for: .normal)
             
@@ -132,73 +128,74 @@ public class XYZSpeech: NSObject,SFSpeechRecognizerDelegate {
     
     func startRecording(SpeechBTN:UIButton,commentTextField:UITextField,费用Field:UITextField)  {
         
-        if recognitionTask != nil {  //1
-            recognitionTask?.cancel()
-            recognitionTask = nil
-        }
-        let audioSession = AVAudioSession.sharedInstance()  //2
-        do {
-            try audioSession.setCategory(.record, mode: .default, options: .allowAirPlay)
-            try audioSession.setMode(AVAudioSession.Mode.measurement)
-            try audioSession.setActive(true, options: .notifyOthersOnDeactivation)
-        } catch {
-            print("audioSession properties weren't set because of an error.")
-        }
-        
-        recognitionRequest = SFSpeechAudioBufferRecognitionRequest()  //3
-        let inputNode = audioEngine.inputNode
-        //        guard let inputNode = audioEngine.inputNode else {
-        //            fatalError("Audio engine has no input node")
-        //        }  //4
-        
-//        guard let recognitionRequest = recognitionRequest else {
-//            fatalError("Unable to create an SFSpeechAudioBufferRecognitionRequest object")
-//        } //5
-        
-        recognitionRequest?.shouldReportPartialResults = true  //6
-        
-        recognitionTask = speechRecognizer.recognitionTask(with: recognitionRequest!, resultHandler: { (result, error) in  //7
-            
-            var isFinal = false  //8
-            
-            if result != nil {
-//      xxxxxxxxxxxxxxxxxxxxxxxxxx买东西条目名称整理
-                
-//                commentTextField.text = 买东西条目名称整理(输入: (result?.bestTranscription.formattedString) ?? "未识别")
-//                费用Field.text = "\(找出数字算法(输入: result?.bestTranscription.formattedString ?? ""))"
-                
-                
-                isFinal = (result?.isFinal)!
+        guard !requestingMicrophone else { return }
+        if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
+            requestingMicrophone = true
+            SpeechBTN.isEnabled = false
+            AVCaptureDevice.requestAccess(for: .audio) {
+                @Sendable [weak self, weak SpeechBTN, weak commentTextField, weak 费用Field] granted in
+                Task { @MainActor [weak self, weak SpeechBTN, weak commentTextField, weak 费用Field] in
+                    guard let self else { return }
+                    self.requestingMicrophone = false
+                    SpeechBTN?.isEnabled = true
+                    guard granted, let SpeechBTN, let commentTextField, let 费用Field else {
+                        SpeechBTN?.setImage(#imageLiteral(resourceName: "语音"), for: .normal)
+                        return
+                    }
+                    self.startRecording(SpeechBTN: SpeechBTN, commentTextField: commentTextField, 费用Field: 费用Field)
+                }
             }
-            
-            if error != nil || isFinal {  //10
-                self.audioEngine.stop()
-                inputNode.removeTap(onBus: 0)
-                
-                self.recognitionRequest = nil
-                self.recognitionTask = nil
-                
+            return
+        }
+
+        stopRecording()
+        guard SFSpeechRecognizer.authorizationStatus() == .authorized,
+              AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
+              speechRecognizer.isAvailable else {
+            SpeechBTN.isEnabled = true
+            SpeechBTN.setImage(#imageLiteral(resourceName: "语音"), for: .normal)
+            return
+        }
+
+        do {
+            let audioSession = AVAudioSession.sharedInstance()
+            try audioSession.setCategory(.record, mode: .measurement, options: .allowAirPlay)
+            try audioSession.setActive(true)
+            let inputNode = audioEngine.inputNode
+            let format = inputNode.outputFormat(forBus: 0)
+            guard format.channelCount > 0, format.sampleRate > 0 else {
+                SpeechBTN.setImage(#imageLiteral(resourceName: "语音"), for: .normal)
                 SpeechBTN.isEnabled = true
+                return
             }
-        })
-        
-        let recordingFormat = inputNode.outputFormat(forBus: 0)  //11
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat) { (buffer, when) in
-            self.recognitionRequest?.append(buffer)
-        }
-        
-        
-        
-        audioEngine.prepare()  //12
-        
-        do {
+
+            let request = SFSpeechAudioBufferRecognitionRequest()
+            request.shouldReportPartialResults = true
+            let id = UUID()
+            recordingID = id
+            recognitionRequest = request
+            recognitionTask = speechRecognizer.recognitionTask(with: request) {
+                @Sendable [weak self, weak SpeechBTN] result, error in
+                guard error != nil || result?.isFinal == true else { return }
+                Task { @MainActor [weak self, weak SpeechBTN] in
+                    guard let self, self.recordingID == id else { return }
+                    self.stopRecording()
+                    SpeechBTN?.isEnabled = true
+                    SpeechBTN?.setImage(#imageLiteral(resourceName: "语音"), for: .normal)
+                }
+            }
+            inputNode.installTap(onBus: 0, bufferSize: 1024, format: format, block: Self.forwardAudio(to: request))
+            tapInstalled = true
+            audioEngine.prepare()
             try audioEngine.start()
         } catch {
-            print("audioEngine couldn't start because of an error.")
+            stopRecording()
+            SpeechBTN.isEnabled = true
+            SpeechBTN.setImage(#imageLiteral(resourceName: "语音"), for: .normal)
+            print("audioEngine couldn't start: \(error)")
+            return
         }
-        
-        
-//        、、、、、、、、、、、、、、、、、、、、
+
         commentTextField.placeholder = "请靠近话筒"
         费用Field.placeholder = "主要识别花了后面的费用"
 
@@ -213,24 +210,19 @@ public class XYZSpeech: NSObject,SFSpeechRecognizerDelegate {
         }
     }
     
-    deinit {
-        print("销毁了所有语音")
-        
+    #if compiler(>=6.2) && SWIFT_PACKAGE
+    isolated deinit {
         commentTextField?.resignFirstResponder()
-        let inputNode = audioEngine.inputNode
-        inputNode.removeTap(onBus: 0)
-        inputNode.reset()
-        audioEngine.stop()
-        recognitionRequest?.endAudio()
-        recognitionTask?.cancel()
-        recognitionTask = nil
-        recognitionRequest = nil
-        
-        //记得移除通知监听
-        
-        print("销毁了")
+        stopRecording()
         NotificationCenter.default.removeObserver(self)
     }
+    #else
+    deinit {
+        commentTextField?.resignFirstResponder()
+        stopRecording()
+        NotificationCenter.default.removeObserver(self)
+    }
+    #endif
     
 }
 
